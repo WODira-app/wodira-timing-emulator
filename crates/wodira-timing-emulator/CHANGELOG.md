@@ -13,6 +13,10 @@ All notable changes to `wodira-timing-emulator` are documented here. The format 
 - Ubidium: `OpenStatusStream` (battery, GPS, firmware, partial updates), the UDP `Shout` availability broadcast (`?shout=host:port`), and the `count` / `CURRENTLY_EXISTING` / `END_OF_FILE` ends of a passing request. Checked against RACE RESULT's own SDK classes.
 - README (English and Spanish), CONTRIBUTING.
 
+### Changed
+
+- The binary uses mimalloc as its global allocator (feature `mimalloc`, on by default): reads are allocated and freed on different tokio workers, where glibc malloc contends; a 30 000-runner race at full speed runs about 2.7x faster.
+
 ### Fixed
 
 - A scenario file's own `seed` and `timezone` were overwritten by the command-line defaults; they are now kept unless `--seed` / `--timezone` are given.

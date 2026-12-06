@@ -10,6 +10,11 @@ readme = "README.md"
 keywords = ["timing", "rfid", "emulator", "simulation", "sports"]
 categories = ["simulation", "command-line-utilities", "development-tools::testing", "network-programming"]
 
+[features]
+default = ["mimalloc"]
+# mimalloc as the global allocator of the binary (see `main.rs`).
+mimalloc = ["dep:mimalloc"]
+
 [[bin]]
 name = "wodira-timing-emulator"
 path = "src/main.rs"
@@ -31,6 +36,7 @@ tonic-prost.workspace = true
 toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+mimalloc = { workspace = true, optional = true }
 
 # Pseudo-terminal serial outputs (`serial-*:TP=auto`).
 [target.'cfg(unix)'.dependencies]

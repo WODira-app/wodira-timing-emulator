@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to `wodira-timing-emulator` are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+### Added
+
+- English and Spanish interface: `--lang en|es`, `WODIRA_EMU_LANG`, or the system locale. Help, progress lines, errors and the interactive console are translated; wire output is not.
+- `--at SECONDS=COMMAND` schedules console commands (`fire`, `burst`, `ghost`, `disconnect`, `malformed`, `speed`, `pause`, `quit`…) at a race time from the command line.
+- Output kinds `llrp`, `chronotrack-client`, `p3` and pseudo-terminal serial outputs (`serial-ipico`, `serial-rr`, `serial-csv`) listed in `--output` help.
+- Bundled example scenario `scenarios/club-5k.toml`.
+- Ubidium: `OpenStatusStream` (battery, GPS, firmware, partial updates), the UDP `Shout` availability broadcast (`?shout=host:port`), and the `count` / `CURRENTLY_EXISTING` / `END_OF_FILE` ends of a passing request. Checked against RACE RESULT's own SDK classes.
+- README (English and Spanish), CONTRIBUTING.
+
+### Fixed
+
+- A scenario file's own `seed` and `timezone` were overwritten by the command-line defaults; they are now kept unless `--seed` / `--timezone` are given.
+
+## [0.1.0]
+
+### Added
+
+- Deterministic race simulation: built-in profiles (`road`, `trail`, `cycling`, `hybrid`, `triathlon`) and TOML scenarios with waves, categories, splits, legs and behaviour knobs.
+- Virtual clock (real time, accelerated, paused, stepped) and interactive console.
+- Outputs: RACE RESULT decoder (server and client mode) and Ubidium gRPC, Impinj IoT Device Interface (HTTP stream, MQTT), MYLAPS T&S exporter, Ipico, timingsense TsV1, incremental CSV/RACE RESULT/JSONL files.
+- Fault injection: disconnects, latency, malformed records, clock drift, bounces, ghosts, decoder without GPS or in test mode.
+- Replay of CSV, RACE RESULT and Impinj JSONL recordings.
+- `participants.csv` and `setup.json` export.

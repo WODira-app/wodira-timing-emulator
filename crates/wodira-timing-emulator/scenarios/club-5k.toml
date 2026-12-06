@@ -1,0 +1,83 @@
+# Example scenario: a 5 km club race with a 2.5 km split and two waves.
+# Run it with:
+#   wodira-timing-emulator run --scenario scenarios/club-5k.toml --speed 50 \
+#     --output file-csv:*=./club-5k.csv
+# Keys are documented in the emulator README ("Scenario TOML reference").
+
+name = "Club 5K"
+discipline = "road"
+timezone = "Europe/London"
+start = "2026-06-14T09:30:00"
+participants = 200
+seed = 7
+chip_format = "bib"
+min_lap_secs = 10
+
+[[timing_points]]
+id = "START"
+name = "Start"
+antennas = 2
+
+[[timing_points]]
+id = "KM2_5"
+name = "2.5 km"
+antennas = 2
+
+[[timing_points]]
+id = "FINISH"
+name = "Finish"
+antennas = 4
+
+[[splits]]
+id = "START"
+name = "Start"
+timing_point = "START"
+kind = "start"
+distance_m = 0
+
+[[splits]]
+id = "KM2_5"
+name = "2.5 km"
+timing_point = "KM2_5"
+kind = "split"
+distance_m = 2500
+leg = { kind = "run", distance_m = 2500 }
+
+[[splits]]
+id = "FINISH"
+name = "Finish"
+timing_point = "FINISH"
+kind = "finish"
+distance_m = 5000
+leg = { kind = "run", distance_m = 2500, elevation_gain_m = 30 }
+
+[[categories]]
+id = "OPEN-M"
+gender = "M"
+share = 0.55
+pace_factor = 1.0
+
+[[categories]]
+id = "OPEN-F"
+gender = "F"
+share = 0.45
+pace_factor = 1.1
+
+[[waves]]
+id = "A"
+offset_secs = 0
+crossing_spread_secs = 20
+capacity = 100
+
+[[waves]]
+id = "B"
+offset_secs = 180
+crossing_spread_secs = 20
+
+[behaviour]
+bounce_rate = 0.25
+dns_rate = 0.02
+dnf_rate = 0.01
+miss_rate = 0.002
+ghost_rate = 0.001
+ability_sd = 0.12

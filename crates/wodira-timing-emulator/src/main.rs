@@ -496,6 +496,9 @@ async fn play(sim: Simulation, opts: RunOptions, emit: &EmitArgs) -> anyhow::Res
     let total = sim.crossings.len();
     let summary = runner::run(sim, opts, rx, clock).await?;
     eprintln!("{}", tf("msg.done", &[&summary.emitted, &total, &summary.manual, &summary.faults]));
+    if summary.dropped > 0 {
+        eprintln!("{}", tf("msg.dropped", &[&summary.dropped]));
+    }
     Ok(())
 }
 

@@ -255,3 +255,58 @@ pub fn malformed_race_result() -> String {
 pub fn malformed_json() -> String {
     r#"{"timestamp":"2026-12-05T10:00:00Z","eventType":"tagInventory","tagInventoryEvent":{"epc":"#.into()
 }
+
+/// Simulated link latency: every message leaves `latency` after it was
+/// produced, without capping throughput (messages in flight overlap, as on
+/// a slow link) — sleeping before each write would serialise them.
+pub(crate) struct Delayed {
+    latency: std::time::Duration,
+    queue: std::collections::VecDeque<(tokio::time::Instant, String)>,
+}
+
+impl Delayed {
+    /// Most messages in flight before a session is dropped as hopeless.
+    pub(crate) const MAX: usize = 65_536;
+
+    pub(crate) fn new(latency: std::time::Duration) -> Self {
+        Self { latency, queue: Default::default() }
+    }
+
+    /// The text to write now (no latency), or `None` once queued.
+    pub(crate) fn push(&mut self, text: String) -> Option<String> {
+        if self.latency.is_zero() {
+            return Some(text);
+        }
+        self.queue.push_back((tokio::time::Instant::now() + self.latency, text));
+        None
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    /// Next message whose time has come; pending while there is none.
+    /// Cancel-safe: nothing is taken until its deadline passed.
+    pub(crate) async fn due(&mut self) -> String {
+        match self.queue.front() {
+            Some((at, _)) => {
+                tokio::time::sleep_until(*at).await;
+                self.queue.pop_front().map(|(_, t)| t).unwrap_or_default()
+            }
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// `accept` that backs off on errors (out of file descriptors…) instead of
+/// spinning on them.
+pub(crate) async fn accept(
+    listener: &tokio::net::TcpListener,
+) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+    let result = listener.accept().await;
+    if let Err(e) = &result {
+        tracing::warn!(error = %e, "accept failed");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    result
+}

@@ -72,7 +72,7 @@ pub async fn run(config: P3Config, mut rx: mpsc::Receiver<OutputEvent>) -> anyho
     let accept_cut = cut.clone();
     tokio::spawn(async move {
         loop {
-            let Ok((mut stream, peer)) = listener.accept().await else { continue };
+            let Ok((mut stream, peer)) = super::accept(&listener).await else { continue };
             let busy = *clients.borrow() >= p3::MAX_CONNECTIONS;
             if busy || down.borrow().is_some_and(|t| Instant::now() < t) {
                 let _ = stream.shutdown().await;

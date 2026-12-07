@@ -288,31 +288,43 @@ fn parse_header(bytes: &[u8]) -> Result<(u8, u16, u32, u32)> {
 #[derive(Debug, Default)]
 pub struct Framer {
     buf: Vec<u8>,
+    /// Start of the first unread message: consumed bytes are dropped in one
+    /// go, not message by message (quadratic on a burst of reports).
+    start: usize,
 }
 
 impl Framer {
     pub fn push(&mut self, data: &[u8]) {
+        if self.start > 0 && self.start * 2 >= self.buf.len() {
+            self.buf.drain(..self.start);
+            self.start = 0;
+        }
         self.buf.extend_from_slice(data);
     }
 
     /// Next complete message, `Ok(None)` if more bytes are needed.
     pub fn next_frame(&mut self) -> Result<Option<Frame>> {
-        if self.buf.len() < HEADER_LEN {
+        let pending = &self.buf[self.start..];
+        if pending.len() < HEADER_LEN {
             return Ok(None);
         }
-        let (_, _, length, _) = parse_header(&self.buf)?;
+        let (_, _, length, _) = parse_header(pending)?;
         let length = length as usize;
-        if self.buf.len() < length {
+        if pending.len() < length {
             return Ok(None);
         }
-        let frame = Frame::decode(&self.buf[..length]);
-        self.buf.drain(..length);
+        let frame = Frame::decode(&pending[..length]);
+        self.start += length;
+        if self.start == self.buf.len() {
+            self.buf.clear();
+            self.start = 0;
+        }
         frame.map(Some)
     }
 
     /// Bytes waiting for the rest of their message.
     pub fn buffered(&self) -> usize {
-        self.buf.len()
+        self.buf.len() - self.start
     }
 }
 

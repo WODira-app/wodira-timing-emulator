@@ -48,7 +48,7 @@ pub async fn run(config: HttpStreamConfig, mut rx: mpsc::Receiver<OutputEvent>) 
         let (state, tx, config) = (state.clone(), tx.clone(), config.clone());
         tokio::spawn(async move {
             loop {
-                let Ok((stream, peer)) = listener.accept().await else { continue };
+                let Ok((stream, peer)) = super::accept(&listener).await else { continue };
                 if state.lock().unwrap().down_until.is_some_and(|t| Instant::now() < t) {
                     drop(stream);
                     continue;
@@ -156,19 +156,26 @@ async fn handle(
         .await?;
     stream.flush().await?;
     let chunk = |data: &str| format!("{:X}\r\n{data}\r\n", data.len());
+    let mut delayed = super::Delayed::new(config.latency);
     loop {
         let body = tokio::select! {
+            text = delayed.due() => Some(text),
             msg = rx.recv() => match msg {
-                Ok(Msg::Line(json)) => format!("{json}\r\n"),
+                Ok(Msg::Line(json)) => delayed.push(format!("{json}\r\n")),
                 Ok(Msg::Close) | Err(broadcast::error::RecvError::Closed) => return Ok(()),
-                Err(broadcast::error::RecvError::Lagged(_)) => return Ok(()), // reader drops slow clients
+                Err(broadcast::error::RecvError::Lagged(n)) => {
+                    tracing::warn!(n, "impinj stream client lagged; closing it, as the reader does");
+                    return Ok(());
+                }
             },
-            _ = tokio::time::sleep(config.keepalive) => "\r\n".to_string(),
+            _ = tokio::time::sleep(config.keepalive) => delayed.push("\r\n".to_string()),
         };
-        if !config.latency.is_zero() {
-            tokio::time::sleep(config.latency).await;
+        if delayed.len() > super::Delayed::MAX {
+            return Ok(());
         }
-        stream.write_all(chunk(&body).as_bytes()).await?;
-        stream.flush().await?;
+        if let Some(body) = body {
+            stream.write_all(chunk(&body).as_bytes()).await?;
+            stream.flush().await?;
+        }
     }
 }

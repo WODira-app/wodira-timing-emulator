@@ -232,14 +232,55 @@ pub struct RunSummary {
     pub emitted: u64,
     pub manual: u64,
     pub faults: u64,
+    /// Events dropped by outputs that stopped keeping up (see [`STALL`]).
+    pub dropped: u64,
 }
+
+/// An output whose queue stays full this long (a client that stopped
+/// reading) is skipped until it catches up, instead of freezing the race.
+const STALL: Duration = Duration::from_secs(2);
 
 struct Output {
     spec: OutputSpec,
+    label: String,
     tx: mpsc::Sender<OutputEvent>,
+    /// Finishes when the output has consumed its queue (after `tx` drops).
+    task: tokio::task::JoinHandle<()>,
+    stalled: std::sync::atomic::AtomicBool,
+    dropped: std::sync::atomic::AtomicU64,
 }
 
 impl Output {
+    /// Queues one event. A full queue is waited on, so a run faster than
+    /// its outputs slows down rather than losing reads; but an output that
+    /// frees no room for [`STALL`] is marked stalled and its events are
+    /// dropped (counted, logged) until it has room again, so one stuck link
+    /// never stops the others nor the race.
+    async fn deliver(&self, event: OutputEvent) {
+        use std::sync::atomic::Ordering::Relaxed;
+        use tokio::sync::mpsc::error::TrySendError;
+        if self.stalled.load(Relaxed) {
+            // Back only once half the queue is free: a stuck link that
+            // frees a slot now and then must not cost STALL per read.
+            if self.tx.capacity() * 2 < self.tx.max_capacity() {
+                self.dropped.fetch_add(1, Relaxed);
+                return;
+            }
+            self.stalled.store(false, Relaxed);
+            tracing::warn!(output = %self.label, dropped = self.dropped.load(Relaxed), "output caught up");
+        }
+        let event = match self.tx.try_send(event) {
+            Ok(()) | Err(TrySendError::Closed(_)) => return,
+            Err(TrySendError::Full(event)) => event,
+        };
+        if tokio::time::timeout(STALL, self.tx.send(event)).await.is_ok() {
+            return;
+        }
+        self.stalled.store(true, Relaxed);
+        tracing::warn!(output = %self.label, "output not keeping up (stuck client?): dropping its reads until it catches up");
+        self.dropped.fetch_add(1, Relaxed);
+    }
+
     fn serves(&self, timing_point: &str) -> bool {
         self.spec.timing_point == "*" || self.spec.timing_point == timing_point || timing_point == "*"
     }
@@ -383,14 +424,22 @@ async fn spawn_outputs(sim: &Simulation, opts: &RunOptions, clock: Arc<VirtualCl
             }
         };
         let label = format!("{:?}:{}={}", spec.kind, spec.timing_point, spec.target);
-        tokio::spawn(async move {
+        let output_label = label.clone();
+        let task = tokio::spawn(async move {
             match task.await {
                 Ok(Err(e)) => tracing::error!(output = %label, error = %e, "output stopped"),
                 Err(e) => tracing::error!(output = %label, error = %e, "output panicked"),
                 Ok(Ok(())) => {}
             }
         });
-        outputs.push(Output { spec: spec.clone(), tx });
+        outputs.push(Output {
+            spec: spec.clone(),
+            label: output_label,
+            tx,
+            task,
+            stalled: Default::default(),
+            dropped: Default::default(),
+        });
     }
     // Give listeners a moment to bind before the race starts.
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -413,31 +462,20 @@ fn drift(opts: &RunOptions, timing_point: &str) -> i64 {
 pub async fn run(
     sim: Simulation,
     opts: RunOptions,
-    mut commands: mpsc::Receiver<ConsoleCommand>,
+    commands: mpsc::Receiver<ConsoleCommand>,
     clock: Arc<VirtualClock>,
 ) -> anyhow::Result<RunSummary> {
+    // `None` once the console closed: the run goes on unattended.
+    let mut commands = Some(commands);
+    // Bib or chip → participant, for console commands (`fire 1042`).
+    let by_code: std::collections::HashMap<&str, usize> =
+        sim.participants.iter().enumerate().flat_map(|(i, p)| [(p.chip.as_str(), i), (p.bib.as_str(), i)]).collect();
     let outputs = spawn_outputs(&sim, &opts, clock.clone()).await?;
     let mut rng = Prng::new(opts.seed).fork("faults");
     let mut summary = RunSummary::default();
     let mut next = 0usize;
     let mut next_disconnect = opts.faults.disconnect_every_secs.map(|s| (s * 1000) as i64);
     let mut last_status = std::time::Instant::now();
-
-    let emit = |c: &Crossing, outputs: &[Output], at: DateTime<Utc>, rng: &mut Prng, summary: &mut RunSummary| {
-        let read = EmittedRead {
-            timestamp: at + chrono::Duration::milliseconds(drift(&opts, &c.timing_point)),
-            crossing: c.clone(),
-        };
-        let sends: Vec<_> = outputs.iter().filter(|o| o.serves(&c.timing_point)).collect();
-        for o in sends {
-            let _ = o.tx.try_send(OutputEvent::Read(read.clone()));
-            if opts.faults.malformed_rate > 0.0 && rng.chance(opts.faults.malformed_rate) {
-                let _ = o.tx.try_send(OutputEvent::Fault(Fault::Malformed));
-                summary.faults += 1;
-            }
-        }
-        summary.emitted += 1;
-    };
 
     loop {
         let target = sim.crossings.get(next).map(|c| c.t_ms);
@@ -462,26 +500,30 @@ pub async fn run(
                     let for_ms = opts.faults.disconnect_for_secs.max(1) * 1000;
                     tracing::warn!(for_ms, "scheduled network cut on every output");
                     for o in &outputs {
-                        let _ = o.tx.try_send(OutputEvent::Fault(Fault::Disconnect { for_ms }));
+                        o.deliver(OutputEvent::Fault(Fault::Disconnect { for_ms })).await;
                     }
                     summary.faults += 1;
                     next_disconnect = opts.faults.disconnect_every_secs.map(|s| now + (s * 1000) as i64);
                 }
                 while let Some(c) = sim.crossings.get(next).filter(|c| c.t_ms <= now) {
-                    emit(c, &outputs, sim.start + chrono::Duration::milliseconds(c.t_ms), &mut rng, &mut summary);
+                    emit(c, &outputs, sim.start + chrono::Duration::milliseconds(c.t_ms), &opts, &mut rng, &mut summary).await;
                     next += 1;
                 }
             }
-            cmd = commands.recv() => {
+            cmd = async {
+                match commands.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
                 let Some(cmd) = cmd else {
-                    // Console closed: keep running unattended.
-                    commands = mpsc::channel(1).1;
+                    commands = None;
                     continue;
                 };
                 let now = clock.now_ms();
                 let at = sim.start + chrono::Duration::milliseconds(now);
                 let manual = |who: &str, tp: &str, rng: &mut Prng, kind| {
-                    let p = sim.participants.iter().find(|p| p.bib == who || p.chip == who);
+                    let p = by_code.get(who).map(|i| &sim.participants[*i]);
                     Crossing {
                         t_ms: now,
                         bib: p.map(|p| p.bib.clone()).unwrap_or_default(),
@@ -500,7 +542,7 @@ pub async fn run(
                     ConsoleCommand::Step(ms) => clock.advance(ms),
                     ConsoleCommand::Fire { who, timing_point } => {
                         let c = manual(&who, &timing_point, &mut rng, CrossingKind::Manual);
-                        emit(&c, &outputs, at, &mut rng, &mut summary);
+                        emit(&c, &outputs, at, &opts, &mut rng, &mut summary).await;
                         summary.manual += 1;
                     }
                     ConsoleCommand::Burst { count, timing_point } => {
@@ -513,25 +555,25 @@ pub async fn run(
                             let mut c = manual(&who, &timing_point, &mut rng, CrossingKind::Manual);
                             let offset = (1000 * i64::from(k)) / i64::from(count.max(1));
                             c.t_ms += offset;
-                            emit(&c, &outputs, at + chrono::Duration::milliseconds(offset), &mut rng, &mut summary);
+                            emit(&c, &outputs, at + chrono::Duration::milliseconds(offset), &opts, &mut rng, &mut summary).await;
                             summary.manual += 1;
                         }
                     }
                     ConsoleCommand::Ghost { timing_point } => {
                         let chip = format!("E28000{:02X}{:016X}", rng.below(256), rng.next_u64());
                         let c = manual(&chip, &timing_point, &mut rng, CrossingKind::Ghost);
-                        emit(&c, &outputs, at, &mut rng, &mut summary);
+                        emit(&c, &outputs, at, &opts, &mut rng, &mut summary).await;
                         summary.manual += 1;
                     }
                     ConsoleCommand::Disconnect { timing_point, secs } => {
                         for o in outputs.iter().filter(|o| o.serves(&timing_point)) {
-                            let _ = o.tx.try_send(OutputEvent::Fault(Fault::Disconnect { for_ms: secs * 1000 }));
+                            o.deliver(OutputEvent::Fault(Fault::Disconnect { for_ms: secs * 1000 })).await;
                         }
                         summary.faults += 1;
                     }
                     ConsoleCommand::Malformed { timing_point } => {
                         for o in outputs.iter().filter(|o| o.serves(&timing_point)) {
-                            let _ = o.tx.try_send(OutputEvent::Fault(Fault::Malformed));
+                            o.deliver(OutputEvent::Fault(Fault::Malformed)).await;
                         }
                         summary.faults += 1;
                     }
@@ -545,9 +587,65 @@ pub async fn run(
             print_status(&sim, &clock, next, &summary);
         }
     }
-    // Let outputs drain their queues.
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    summary.dropped = outputs.iter().map(|o| o.dropped.load(std::sync::atomic::Ordering::Relaxed)).sum();
+    drain(outputs).await;
     Ok(summary)
+}
+
+/// Sends one crossing to every output serving its timing point. Waits for
+/// room in a full queue rather than dropping reads: a run faster than its
+/// outputs slows down instead of silently losing passings.
+async fn emit(
+    c: &Crossing,
+    outputs: &[Output],
+    at: DateTime<Utc>,
+    opts: &RunOptions,
+    rng: &mut Prng,
+    summary: &mut RunSummary,
+) {
+    let read = EmittedRead {
+        timestamp: at + chrono::Duration::milliseconds(drift(opts, &c.timing_point)),
+        crossing: c.clone(),
+    };
+    for o in outputs.iter().filter(|o| o.serves(&c.timing_point)) {
+        o.deliver(OutputEvent::Read(read.clone())).await;
+        if opts.faults.malformed_rate > 0.0 && rng.chance(opts.faults.malformed_rate) {
+            o.deliver(OutputEvent::Fault(Fault::Malformed)).await;
+            summary.faults += 1;
+        }
+    }
+    summary.emitted += 1;
+}
+
+/// How long the end of a run waits for outputs to write what is queued.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Closes every queue and waits until the outputs have consumed them, then
+/// gives connected clients a moment to receive the last bytes.
+async fn drain(outputs: Vec<Output>) {
+    let pending: usize = outputs.iter().map(|o| o.tx.max_capacity() - o.tx.capacity()).sum();
+    if pending > 0 {
+        tracing::info!(pending, "waiting for outputs to send queued reads");
+    }
+    let mut tasks = Vec::new();
+    for o in outputs {
+        // A stuck output will not drain: don't wait for it.
+        if o.stalled.load(std::sync::atomic::Ordering::Relaxed) {
+            tracing::warn!(output = %o.label, "output still stuck at exit; its queued reads are not sent");
+            o.task.abort();
+        } else {
+            tasks.push(o.task); // dropping `o` drops its sender
+        }
+    }
+    let all = async {
+        for t in tasks {
+            let _ = t.await;
+        }
+    };
+    if tokio::time::timeout(DRAIN_TIMEOUT, all).await.is_err() {
+        tracing::warn!(secs = DRAIN_TIMEOUT.as_secs(), "outputs still busy at exit; some reads may be unsent");
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
 fn print_status(sim: &Simulation, clock: &VirtualClock, next: usize, summary: &RunSummary) {

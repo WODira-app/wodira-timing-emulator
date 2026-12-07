@@ -71,7 +71,7 @@ pub async fn run(config: DecoderConfig, mut rx: mpsc::Receiver<OutputEvent>) -> 
         let (decoder, push_tx, config) = (decoder.clone(), push_tx.clone(), config.clone());
         tokio::spawn(async move {
             loop {
-                let Ok((stream, peer)) = listener.accept().await else { continue };
+                let Ok((stream, peer)) = super::accept(&listener).await else { continue };
                 if decoder.lock().unwrap().is_down() {
                     drop(stream); // decoder unreachable
                     continue;
@@ -155,9 +155,12 @@ where
     let mut lines = BufReader::new(reader).lines();
     let mut protocol = config.max_protocol;
     let mut push = false;
+    let mut delayed = super::Delayed::new(config.latency);
     loop {
         let mut out = String::new();
+        let mut ready = None;
         tokio::select! {
+            text = delayed.due() => ready = Some(text),
             line = lines.next_line() => {
                 let Some(line) = line? else { return Ok(()) };
                 if line.trim().is_empty() { continue; }
@@ -178,10 +181,14 @@ where
             }
         }
         if !out.is_empty() {
-            if !config.latency.is_zero() {
-                tokio::time::sleep(config.latency).await;
+            ready = delayed.push(out);
+            if delayed.len() > super::Delayed::MAX {
+                tracing::warn!("link latency backlog too long; closing session");
+                return Ok(());
             }
-            writer.write_all(out.as_bytes()).await?;
+        }
+        if let Some(text) = ready {
+            writer.write_all(text.as_bytes()).await?;
             writer.flush().await?;
         }
     }

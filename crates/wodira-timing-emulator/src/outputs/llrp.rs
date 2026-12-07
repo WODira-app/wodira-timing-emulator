@@ -105,7 +105,7 @@ pub async fn run(config: LlrpConfig, mut rx: mpsc::Receiver<OutputEvent>) -> any
     let accept_reader = reader.clone();
     tokio::spawn(async move {
         loop {
-            let Ok((mut stream, peer)) = listener.accept().await else { continue };
+            let Ok((mut stream, peer)) = super::accept(&listener).await else { continue };
             if down.borrow().is_some_and(|t| Instant::now() < t) {
                 drop(stream);
                 continue;

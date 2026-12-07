@@ -12,6 +12,10 @@ All notable changes to `wodira-timing-protocols` are documented here. The format
 - `ubidium`: status stream (`Status`, `StatusRequest`, `StatusResponse`, partial-update merge) and the UDP availability broadcast (`Shout`, `shout_target`).
 - README (English and Spanish), CONTRIBUTING.
 
+### Fixed
+
+- `llrp`: the framer no longer takes quadratic time on a burst of messages.
+
 ## [0.1.0]
 
 ### Added

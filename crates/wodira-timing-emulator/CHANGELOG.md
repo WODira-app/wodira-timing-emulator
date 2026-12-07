@@ -19,6 +19,10 @@ All notable changes to `wodira-timing-emulator` are documented here. The format 
 
 ### Fixed
 
+- An output whose client stops reading no longer freezes the race: after 2 s with a full queue its events are dropped (counted and reported) until it catches up.
+- Simulated link latency no longer caps throughput: delayed messages overlap, as on a slow link.
+- A failing `accept` (for example, out of file descriptors) backs off instead of spinning.
+- File outputs are buffered and written in batches, much faster in fast-forward runs.
 - A scenario file's own `seed` and `timezone` were overwritten by the command-line defaults; they are now kept unless `--seed` / `--timezone` are given.
 
 ## [0.1.0]

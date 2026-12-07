@@ -589,6 +589,11 @@ pub const CATALOG: &[(&str, &str, &str)] = &[
         "fin: {0} lecturas emitidas ({1} programadas, {2} manuales), {3} fallos",
     ),
     (
+        "msg.dropped",
+        "warning: {0} events were not sent by outputs that stopped keeping up (a client not reading)",
+        "aviso: {0} eventos no se enviaron por salidas que dejaron de seguir el ritmo (un cliente que no lee)",
+    ),
+    (
         "msg.status",
         "race time {0} · speed {1}x · {2} · emitted {3} · remaining {4} · manual {5} · faults {6}",
         "tiempo de carrera {0} · velocidad {1}x · {2} · emitidas {3} · pendientes {4} · manuales {5} · fallos {6}",

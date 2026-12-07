@@ -49,6 +49,7 @@ jobs:
         run: |
           sudo dpkg -i dist/*.deb
           "$BIN" --help
+          APPIMAGE_EXTRACT_AND_RUN=1 dist/*.AppImage --help
       - name: Install and run (macOS)
         # The Intel package is built on Apple Silicon and runs there through Rosetta.
         if: runner.os == 'macOS'
@@ -71,6 +72,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.deb
+            dist/*.AppImage
             dist/*.pkg
             dist/*.exe
           if-no-files-found: error
@@ -97,9 +99,11 @@ jobs:
           | --- | --- | --- |
           | Windows x86_64 | `-windows-x86_64-setup.exe` | `.zip` |
           | macOS Apple Silicon / Intel | `-macos-arm64.pkg` / `-macos-x86_64.pkg` | `.tar.gz` |
-          | Linux x86_64 / arm64 | `-linux-x86_64.deb` / `-linux-arm64.deb` | `.tar.gz` |
+          | Linux x86_64 / arm64 | `-linux-x86_64.deb` / `.AppImage`, `-linux-arm64.deb` / `.AppImage` | `.tar.gz` |
 
           This is a command-line tool: after installing, open a new terminal and run `wodira-timing-emulator --help`.
+
+          AppImage: `chmod +x` the file and run it from a terminal.
 
           Nothing is code-signed. Windows: "More info" → "Run anyway". macOS: open the `.pkg`, then allow it in System Settings → Privacy & Security → "Open Anyway".
           NOTES

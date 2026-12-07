@@ -54,6 +54,28 @@ Description: Race emulator for sports timing
  timing equipment protocols.
 CONTROL
       dpkg-deb --root-owner-group --build "$root" "dist/$name.deb"
+
+      # AppImage: the same files plus the desktop entry and icon the format requires.
+      appdir="dist/$bin.AppDir"
+      mkdir -p "$appdir"
+      cp -r "$root/usr" "$appdir/"
+      cp packaging/icon.svg "$appdir/$bin.svg"
+      ln -s "usr/bin/$bin" "$appdir/AppRun"
+      cat > "$appdir/$bin.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=WODira Timing Emulator
+Exec=$bin
+Icon=$bin
+Terminal=true
+Categories=Utility;
+DESKTOP
+      machine=$(uname -m)
+      curl -fsSL -o dist/appimagetool \
+        "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$machine.AppImage"
+      chmod +x dist/appimagetool
+      ARCH=$machine APPIMAGE_EXTRACT_AND_RUN=1 dist/appimagetool --no-appstream "$appdir" "dist/$name.AppImage"
+      rm dist/appimagetool
     fi
     ;;
 esac

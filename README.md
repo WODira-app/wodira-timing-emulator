@@ -11,7 +11,7 @@ Deterministic race emulator for sports timing, and the wire-format library it is
 
 ## Download
 
-Prebuilt binaries are in the [latest release](https://github.com/WODira-app/wodira-timing-emulator/releases/latest): Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64). They are not code-signed.
+The [latest release](https://github.com/WODira-app/wodira-timing-emulator/releases/latest) has an installer per system (`.exe` for Windows, `.pkg` for macOS Apple Silicon and Intel, `.deb` for Linux x86_64 and arm64) and portable archives. It is a command-line tool: after installing, open a new terminal and run `wodira-timing-emulator --help`. Nothing is code-signed.
 
 ## Quick start
 

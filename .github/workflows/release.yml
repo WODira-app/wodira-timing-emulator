@@ -4,6 +4,10 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release to (re)upload the assets to. Empty only builds.
+        required: false
 
 permissions:
   contents: read
@@ -39,29 +43,41 @@ jobs:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
       - name: Package
         shell: bash
+        run: packaging/package.sh ${{ matrix.asset }} ${{ matrix.target }}
+      - name: Install and run (Linux)
+        if: runner.os == 'Linux'
         run: |
-          name="$BIN-${{ matrix.asset }}"
-          mkdir -p "dist/$name"
-          cp LICENSE-MIT LICENSE-APACHE README.md "dist/$name/"
-          cp -r crates/wodira-timing-emulator/scenarios "dist/$name/"
-          if [ "$RUNNER_OS" = Windows ]; then
-            cp "target/${{ matrix.target }}/release/$BIN.exe" "dist/$name/"
-            (cd dist && 7z a "$name.zip" "$name" >/dev/null)
-          else
-            cp "target/${{ matrix.target }}/release/$BIN" "dist/$name/"
-            tar -C dist -czf "dist/$name.tar.gz" "$name"
-          fi
+          sudo dpkg -i dist/*.deb
+          "$BIN" --help
+      - name: Install and run (macOS)
+        # The Intel package is built on Apple Silicon and runs there through Rosetta.
+        if: runner.os == 'macOS'
+        run: |
+          sudo installer -pkg dist/*.pkg -target /
+          "/usr/local/bin/$BIN" --help
+      - name: Install and run (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Start-Process -Wait -PassThru "dist/$env:BIN-windows-x86_64-setup.exe" '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          if ($setup.ExitCode -ne 0) { exit $setup.ExitCode }
+          $dir = "$env:LOCALAPPDATA\Programs\$env:BIN"
+          if (-not ([Environment]::GetEnvironmentVariable('Path','User') -split ';' -contains $dir)) { throw 'not on PATH' }
+          & "$dir\$env:BIN.exe" --help
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ env.BIN }}-${{ matrix.asset }}
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.deb
+            dist/*.pkg
+            dist/*.exe
           if-no-files-found: error
 
   publish:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,7 +89,23 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           (cd dist && sha256sum * > SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes "Binaries for Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64). They are not code-signed: on macOS run \`xattr -d com.apple.quarantine wodira-timing-emulator\`; on Windows choose \"More info\" → \"Run anyway\"."
+          cat > notes.md <<'NOTES'
+          | System | Installer | Portable |
+          | --- | --- | --- |
+          | Windows x86_64 | `-windows-x86_64-setup.exe` | `.zip` |
+          | macOS Apple Silicon / Intel | `-macos-arm64.pkg` / `-macos-x86_64.pkg` | `.tar.gz` |
+          | Linux x86_64 / arm64 | `-linux-x86_64.deb` / `-linux-arm64.deb` | `.tar.gz` |
+
+          This is a command-line tool: after installing, open a new terminal and run `wodira-timing-emulator --help`.
+
+          Nothing is code-signed. Windows: "More info" → "Run anyway". macOS: open the `.pkg`, then allow it in System Settings → Privacy & Security → "Open Anyway".
+          NOTES
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" dist/* --title "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+          fi

@@ -1,0 +1,79 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  BIN: wodira-timing-emulator
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { asset: linux-x86_64, runner: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { asset: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+          - { asset: macos-arm64, runner: macos-latest, target: aarch64-apple-darwin }
+          - { asset: macos-x86_64, runner: macos-latest, target: x86_64-apple-darwin }
+          - { asset: windows-x86_64, runner: windows-latest, target: x86_64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build
+        run: cargo build --release --locked -p wodira-timing-emulator --target ${{ matrix.target }}
+        env:
+          # No Visual C++ redistributable needed on Windows.
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      - name: Package
+        shell: bash
+        run: |
+          name="$BIN-${{ matrix.asset }}"
+          mkdir -p "dist/$name"
+          cp LICENSE-MIT LICENSE-APACHE README.md "dist/$name/"
+          cp -r crates/wodira-timing-emulator/scenarios "dist/$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "target/${{ matrix.target }}/release/$BIN.exe" "dist/$name/"
+            (cd dist && 7z a "$name.zip" "$name" >/dev/null)
+          else
+            cp "target/${{ matrix.target }}/release/$BIN" "dist/$name/"
+            tar -C dist -czf "dist/$name.tar.gz" "$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BIN }}-${{ matrix.asset }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "Binaries for Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64). They are not code-signed: on macOS run \`xattr -d com.apple.quarantine wodira-timing-emulator\`; on Windows choose \"More info\" → \"Run anyway\"."

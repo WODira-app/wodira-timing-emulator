@@ -9,6 +9,10 @@ Deterministic race emulator for sports timing, and the wire-format library it is
 | [`wodira-timing-emulator`](crates/wodira-timing-emulator/README.md) | The emulator (CLI): road, trail, cycling, hybrid and triathlon profiles or your own scenario, fault injection, replay, English and Spanish interface |
 | [`wodira-timing-protocols`](crates/wodira-timing-protocols/README.md) | Parsers and encoders: RACE RESULT decoder and Ubidium, Impinj IoT Device Interface, LLRP, MYLAPS T&S, AMB P3, ChronoTrack CTP01, Ipico, timingsense TsV1, delimited files |
 
+## Download
+
+Prebuilt binaries are in the [latest release](https://github.com/WODira-app/wodira-timing-emulator/releases/latest): Linux (x86_64, arm64), macOS (Apple Silicon, Intel) and Windows (x86_64). They are not code-signed.
+
 ## Quick start
 
 ```sh

@@ -40,6 +40,9 @@ pub enum OutputKind {
     Timingsense,
     /// RACE RESULT Ubidium gRPC passing stream, h2c (`ubidium:FINISH=0.0.0.0:50051`).
     Ubidium,
+    /// RACE RESULT Ubidium that connects out to a `TimingServer`, h2c
+    /// (`ubidium-client:FINISH=127.0.0.1:8443`).
+    UbidiumClient,
     /// Generic UHF reader speaking EPCglobal LLRP, TCP server (`llrp:FINISH=0.0.0.0:5084`).
     Llrp,
     /// ChronoTrack software (CTP01), connects to the host's server
@@ -82,6 +85,7 @@ impl FromStr for OutputSpec {
             "ipico" => OutputKind::Ipico,
             "timingsense" => OutputKind::Timingsense,
             "ubidium" => OutputKind::Ubidium,
+            "ubidium-client" => OutputKind::UbidiumClient,
             "llrp" => OutputKind::Llrp,
             "chronotrack-client" => OutputKind::ChronotrackClient,
             "p3" => OutputKind::P3,
@@ -381,6 +385,10 @@ async fn spawn_outputs(sim: &Simulation, opts: &RunOptions, clock: Arc<VirtualCl
                 rx,
             )),
             OutputKind::Ubidium => tokio::spawn(outputs::ubidium::run(
+                outputs::ubidium::UbidiumConfig::from_target(&spec.target, format!("u-{}", 40153 + i), device),
+                rx,
+            )),
+            OutputKind::UbidiumClient => tokio::spawn(outputs::ubidium::run_client(
                 outputs::ubidium::UbidiumConfig::from_target(&spec.target, format!("u-{}", 40153 + i), device),
                 rx,
             )),
@@ -687,6 +695,7 @@ mod tests {
             ("ipico:FINISH=0.0.0.0:10000", OutputKind::Ipico),
             ("timingsense:FINISH=0.0.0.0:2020", OutputKind::Timingsense),
             ("ubidium:FINISH=0.0.0.0:50051", OutputKind::Ubidium),
+            ("ubidium-client:FINISH=127.0.0.1:8443", OutputKind::UbidiumClient),
             ("llrp:FINISH=0.0.0.0:5084", OutputKind::Llrp),
             ("chronotrack-client:FINISH=127.0.0.1:61611", OutputKind::ChronotrackClient),
             ("p3:FINISH=0.0.0.0:5403", OutputKind::P3),

@@ -11,6 +11,7 @@ All notable changes to `wodira-timing-protocols` are documented here. The format
 - `p3`: AMB/MYLAPS P3 binary decoder protocol (no public specification; assumptions documented).
 - `ubidium`: status stream (`Status`, `StatusRequest`, `StatusResponse`, partial-update merge) and the UDP availability broadcast (`Shout`, `shout_target`).
 - README (English and Spanish), CONTRIBUTING.
+- `ubidium`: `Ping` and `CmdPing`/`CmdPong` keep-alives, `CommandRequest`/`CommandResponse`, and the `TimingServer` method paths plus the `device-id` metadata key (device connects out).
 
 ### Fixed
 

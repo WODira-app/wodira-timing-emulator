@@ -12,6 +12,7 @@ All notable changes to `wodira-timing-emulator` are documented here. The format 
 - Bundled example scenario `scenarios/club-5k.toml`.
 - Ubidium: `OpenStatusStream` (battery, GPS, firmware, partial updates), the UDP `Shout` availability broadcast (`?shout=host:port`), and the `count` / `CURRENTLY_EXISTING` / `END_OF_FILE` ends of a passing request. Checked against RACE RESULT's own SDK classes.
 - README (English and Spanish), CONTRIBUTING.
+- Ubidium: the device answers the unary `Ping`, and a new `ubidium-client` output plays a Ubidium configured with a custom server: it connects out to a `TimingServer`, sends its id in the `device-id` metadata, keeps the passing, status and command streams open, answers `CmdPing` and reconnects.
 
 ### Changed
 

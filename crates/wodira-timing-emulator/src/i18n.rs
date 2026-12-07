@@ -201,6 +201,12 @@ pub const OUTPUT_KINDS: &[OutputKindDoc] = &[
         es: "Streams gRPC de pasadas y de estado de RACE RESULT Ubidium (h2c, sin TLS); `?shout=` añade el anuncio UDP",
     },
     OutputKindDoc {
+        name: "ubidium-client",
+        example: "ubidium-client:FINISH=127.0.0.1:8443",
+        en: "RACE RESULT Ubidium that connects out to a TimingServer (\"custom server\"; h2c, no TLS) and keeps its passing, status and command streams open",
+        es: "RACE RESULT Ubidium que se conecta a un TimingServer («servidor personalizado»; h2c, sin TLS) y mantiene abiertos sus streams de pasadas, estado y comandos",
+    },
+    OutputKindDoc {
         name: "llrp",
         example: "llrp:FINISH=0.0.0.0:5084",
         en: "LLRP (EPCglobal Low Level Reader Protocol) reader, TCP server",
@@ -689,7 +695,9 @@ mod tests {
     #[test]
     fn output_kind_table_lists_the_new_protocols() {
         let names = output_kind_names();
-        for kind in ["llrp", "chronotrack-client", "p3", "serial-ipico", "serial-rr", "serial-csv", "ubidium"] {
+        for kind in
+            ["llrp", "chronotrack-client", "p3", "serial-ipico", "serial-rr", "serial-csv", "ubidium", "ubidium-client"]
+        {
             assert!(names.split(", ").any(|n| n == kind), "{kind} missing");
         }
         assert!(output_kinds_long(Lang::Es).contains("pseudoterminal"));

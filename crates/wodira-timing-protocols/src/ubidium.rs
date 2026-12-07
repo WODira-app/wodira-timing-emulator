@@ -559,6 +559,73 @@ pub struct Shout {
     pub address: String,
 }
 
+// ---------------------------------------------------------------------------
+// Keep-alive (`Ping`, firmware with SDK >= 0.9.11) and the command stream.
+// Only `CmdPing`/`CmdPong` are modelled; prost skips the other commands.
+// ---------------------------------------------------------------------------
+
+/// Unary keep-alive on the device (`TimingSystem.Ping`).
+pub const PING_PATH: &str = "/raceresult.ubidium.TimingSystem/Ping";
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CmdPing {}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CmdPong {}
+
+/// A command for the Ubidium. On a `TimingServer` command stream the server
+/// sends these and the device answers with [`CommandResponse`]s.
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CommandRequest {
+    /// Echoed in the response's `request_id`.
+    #[prost(uint32, tag = "1")]
+    pub id: u32,
+    #[prost(oneof = "command_request::Cmd", tags = "19")]
+    pub cmd: Option<command_request::Cmd>,
+}
+
+pub mod command_request {
+    #[derive(Clone, PartialEq, prost::Oneof)]
+    pub enum Cmd {
+        #[prost(message, tag = "19")]
+        Ping(super::CmdPing),
+    }
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CommandResponse {
+    #[prost(uint32, tag = "1")]
+    pub request_id: u32,
+    #[prost(oneof = "command_response::Response", tags = "6, 19")]
+    pub response: Option<command_response::Response>,
+}
+
+pub mod command_response {
+    #[derive(Clone, PartialEq, prost::Oneof)]
+    pub enum Response {
+        #[prost(message, tag = "6")]
+        Error(super::Error),
+        #[prost(message, tag = "19")]
+        Pong(super::CmdPong),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `TimingServer`: the roles reversed. The Ubidium is configured with a
+// "custom server" address, connects out to it (useful over a mobile network,
+// where nobody can reach the device) and keeps one passing, status and
+// command stream open. The device sends the *responses*
+// ([`PassingResponse`], [`StatusResponse`], [`CommandResponse`]) and receives
+// the *requests*. It names itself in the `device-id` request metadata.
+// ---------------------------------------------------------------------------
+
+pub const TIMING_SERVER_SERVICE: &str = "raceresult.ubidium.TimingServer";
+pub const SERVER_PASSING_STREAM_PATH: &str = "/raceresult.ubidium.TimingServer/OpenPassingStream";
+pub const SERVER_STATUS_STREAM_PATH: &str = "/raceresult.ubidium.TimingServer/OpenStatusStream";
+pub const SERVER_COMMAND_STREAM_PATH: &str = "/raceresult.ubidium.TimingServer/OpenCommandStream";
+/// Request metadata key with the connecting device's id.
+pub const DEVICE_ID_METADATA: &str = "device-id";
+
 #[cfg(test)]
 mod tests {
     use super::*;

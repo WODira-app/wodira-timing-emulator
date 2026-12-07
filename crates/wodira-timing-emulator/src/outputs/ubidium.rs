@@ -1,8 +1,14 @@
 //! RACE RESULT Ubidium emulation: the `raceresult.ubidium.TimingSystem`
-//! gRPC service with its `OpenPassingStream` and `OpenStatusStream` methods,
-//! and optionally the UDP availability broadcast (`Shout`), over plain HTTP/2 (h2c;
-//! a real Ubidium serves TLS on 443 with certificates from the RACE RESULT
-//! CA).
+//! gRPC service with its `OpenPassingStream` and `OpenStatusStream` methods
+//! and the `Ping` keep-alive, and optionally the UDP availability broadcast
+//! (`Shout`), over plain HTTP/2 (h2c; a real Ubidium serves TLS on 443 with
+//! certificates from the RACE RESULT CA).
+//!
+//! With [`run_client`] the device connects out instead, like a Ubidium
+//! configured with a "custom server": it calls the `TimingServer` there,
+//! holds its passing, status and command streams open (sending its `device-id`
+//! in the request metadata), answers `CmdPing` with `CmdPong` and reconnects
+//! whenever a stream ends.
 //!
 //! Passings are stored with increasing ids starting at 1. A `Get` command
 //! replays stored passings from the requested start (`id` inclusive, a
@@ -17,14 +23,16 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
+use tonic::codegen::http::uri::PathAndQuery;
 use tonic::codegen::{BoxFuture, Service, http};
-use tonic::server::{Grpc, NamedService, StreamingService};
+use tonic::server::{Grpc, NamedService, StreamingService, UnaryService};
 use tonic::{Request, Response, Status, Streaming};
 use wodira_timing_protocols::ubidium::{
-    BatteryState, CmdGetPassings, EndReference, Location, PASSING_STREAM_PATH, Passing, PassingRequest,
-    PassingResponse, PowerSource, STATUS_STREAM_PATH, Shout, StartReference, Status as DeviceStatus, StatusRequest,
-    StatusResponse, Time, Welcome, cmd_get_passings, passing_request, passing_response, status, status_request,
-    status_response,
+    BatteryState, CmdGetPassings, CmdPing, CmdPong, CommandRequest, CommandResponse, DEVICE_ID_METADATA, EndReference,
+    Location, PASSING_STREAM_PATH, PING_PATH, Passing, PassingRequest, PassingResponse, PowerSource,
+    SERVER_COMMAND_STREAM_PATH, SERVER_PASSING_STREAM_PATH, SERVER_STATUS_STREAM_PATH, STATUS_STREAM_PATH, Shout,
+    StartReference, Status as DeviceStatus, StatusRequest, StatusResponse, Time, Welcome, cmd_get_passings,
+    command_request, command_response, passing_request, passing_response, status, status_request, status_response,
 };
 
 use super::{DeviceProfile, Fault, OutputEvent, to_ubidium};
@@ -331,17 +339,33 @@ where
                     let codec = tonic_prost::ProstCodec::<StatusResponse, StatusRequest>::default();
                     Ok(Grpc::new(codec).streaming(StatusStream(this), request).await)
                 }
-                _ => Ok(Status::unimplemented("only OpenPassingStream and OpenStatusStream are emulated").into_http()),
+                PING_PATH => {
+                    let codec = tonic_prost::ProstCodec::<CmdPong, CmdPing>::default();
+                    Ok(Grpc::new(codec).unary(PingHandler, request).await)
+                }
+                _ => {
+                    Ok(Status::unimplemented("only OpenPassingStream, OpenStatusStream and Ping are emulated")
+                        .into_http())
+                }
             }
         })
     }
 }
 
-pub async fn run(config: UbidiumConfig, mut rx: mpsc::Receiver<OutputEvent>) -> anyhow::Result<()> {
-    let addr: SocketAddr = tokio::net::lookup_host(&config.listen)
-        .await?
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("cannot resolve {}", config.listen))?;
+/// `Ping` handler: answers every ping.
+#[derive(Clone)]
+struct PingHandler;
+
+impl UnaryService<CmdPing> for PingHandler {
+    type Response = CmdPong;
+    type Future = BoxFuture<Response<CmdPong>, Status>;
+
+    fn call(&mut self, _: Request<CmdPing>) -> Self::Future {
+        Box::pin(async { Ok(Response::new(CmdPong {})) })
+    }
+}
+
+fn device_service(config: &UbidiumConfig) -> TimingSystem {
     let (live, _) = broadcast::channel(65_536);
     let device = Arc::new(DeviceInfo {
         id: config.device_id.clone(),
@@ -349,7 +373,15 @@ pub async fn run(config: UbidiumConfig, mut rx: mpsc::Receiver<OutputEvent>) -> 
         gps: config.device.gps,
         started: std::time::Instant::now(),
     });
-    let service = TimingSystem { store: Arc::new(Mutex::new(Store::default())), live, device };
+    TimingSystem { store: Arc::new(Mutex::new(Store::default())), live, device }
+}
+
+pub async fn run(config: UbidiumConfig, rx: mpsc::Receiver<OutputEvent>) -> anyhow::Result<()> {
+    let addr: SocketAddr = tokio::net::lookup_host(&config.listen)
+        .await?
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("cannot resolve {}", config.listen))?;
+    let service = device_service(&config);
     let server = service.clone();
     tokio::spawn(async move {
         if let Err(e) = tonic::transport::Server::builder().serve(addr, server).await {
@@ -360,7 +392,107 @@ pub async fn run(config: UbidiumConfig, mut rx: mpsc::Receiver<OutputEvent>) -> 
     if let Some(dest) = config.shout.clone() {
         tokio::spawn(shout(service.clone(), addr, dest));
     }
+    record(service, &config, rx).await
+}
 
+/// The device as a client of a `TimingServer` at `config.listen`
+/// (`host:port`, h2c).
+pub async fn run_client(config: UbidiumConfig, rx: mpsc::Receiver<OutputEvent>) -> anyhow::Result<()> {
+    let service = device_service(&config);
+    let server = config.listen.clone();
+    let device = service.clone();
+    tokio::spawn(async move {
+        loop {
+            match push_session(&device, &server).await {
+                Ok(()) => tracing::info!(%server, "TimingServer closed the streams; reconnecting"),
+                Err(e) => tracing::warn!(%server, error = %e, "TimingServer not reachable; retrying"),
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
+    tracing::info!(server = %config.listen, device = %config.device_id, "Ubidium connecting out to a TimingServer (h2c)");
+    record(service, &config, rx).await
+}
+
+/// A stream request carrying the device id, as a Ubidium sends it.
+fn with_device<T>(stream: T, device_id: &tonic::metadata::AsciiMetadataValue) -> Request<T> {
+    let mut r = Request::new(stream);
+    r.metadata_mut().insert(DEVICE_ID_METADATA, device_id.clone());
+    r
+}
+
+/// One connection to the `TimingServer`: the three streams until the
+/// passing stream ends (server gone or a disconnect fault).
+async fn push_session(service: &TimingSystem, server: &str) -> anyhow::Result<()> {
+    use tokio_stream::StreamExt as _;
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{server}"))?
+        .connect_timeout(std::time::Duration::from_secs(5))
+        .connect()
+        .await?;
+    let mut grpc = tonic::client::Grpc::new(channel);
+    let device_id: tonic::metadata::AsciiMetadataValue = service.device.id.parse()?;
+
+    // Status stream: the server asks, the device answers as on its own port.
+    grpc.ready().await?;
+    let (status_tx, status_rx) = mpsc::channel::<Result<StatusResponse, Status>>(64);
+    let status_in = grpc
+        .streaming(
+            with_device(ReceiverStream::new(status_rx).map_while(Result::ok), &device_id),
+            PathAndQuery::from_static(SERVER_STATUS_STREAM_PATH),
+            tonic_prost::ProstCodec::<StatusResponse, StatusRequest>::default(),
+        )
+        .await?
+        .into_inner();
+    let status_task = tokio::spawn(service.clone().serve_status(status_in, status_tx));
+
+    // Command stream: only pings are answered.
+    grpc.ready().await?;
+    let (command_tx, command_rx) = mpsc::channel::<CommandResponse>(16);
+    let mut commands = grpc
+        .streaming(
+            with_device(ReceiverStream::new(command_rx), &device_id),
+            PathAndQuery::from_static(SERVER_COMMAND_STREAM_PATH),
+            tonic_prost::ProstCodec::<CommandResponse, CommandRequest>::default(),
+        )
+        .await?
+        .into_inner();
+    let command_task = tokio::spawn(async move {
+        while let Ok(Some(command)) = commands.message().await {
+            let response = match command.cmd {
+                Some(command_request::Cmd::Ping(_)) => command_response::Response::Pong(CmdPong {}),
+                None => command_response::Response::Error(wodira_timing_protocols::ubidium::Error {
+                    code: 12,
+                    message: "command not emulated".into(),
+                }),
+            };
+            if command_tx.send(CommandResponse { request_id: command.id, response: Some(response) }).await.is_err() {
+                return;
+            }
+        }
+    });
+
+    grpc.ready().await?;
+    let (passing_tx, passing_rx) = mpsc::channel::<Result<PassingResponse, Status>>(1024);
+    let passings_in = grpc
+        .streaming(
+            with_device(ReceiverStream::new(passing_rx).map_while(Result::ok), &device_id),
+            PathAndQuery::from_static(SERVER_PASSING_STREAM_PATH),
+            tonic_prost::ProstCodec::<PassingResponse, PassingRequest>::default(),
+        )
+        .await?
+        .into_inner();
+    service.clone().serve_stream(passings_in, passing_tx).await;
+    status_task.abort();
+    command_task.abort();
+    Ok(())
+}
+
+/// Stores every emitted read as a passing and hands it to the live streams.
+async fn record(
+    service: TimingSystem,
+    config: &UbidiumConfig,
+    mut rx: mpsc::Receiver<OutputEvent>,
+) -> anyhow::Result<()> {
     while let Some(event) = rx.recv().await {
         match event {
             OutputEvent::Read(read) => {
